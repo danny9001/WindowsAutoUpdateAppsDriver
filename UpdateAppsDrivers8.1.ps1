@@ -639,7 +639,7 @@ function Get-RuckZuckPending {
 }
 
 function Update-RuckZuckApps {
-    Write-Section 1 5 'Aplicaciones (RuckZuck)'
+    Write-Section 1 6 'Aplicaciones (RuckZuck)'
     if (-not (Test-Internet -VerboseMode)) {
         Write-ErrMsg "❌ Sin Internet. Omitiendo RZGet."
         return
@@ -731,6 +731,53 @@ function Update-RuckZuckApps {
             $script:Failures.Add("RZGet ($($scope.Name)): $($_.Exception.Message)")
             Write-ErrMsg "    ❌ Error RZGet ($($scope.Name)): $($_.Exception.Message)"
         }
+    }
+}
+
+# -------------------------
+# npm (paquetes globales)
+# -------------------------
+function Update-NpmPackages {
+    Write-Section 2 6 'Paquetes globales (npm)'
+    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $npm) { $npm = Get-Command npm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+    if (-not $npm) {
+        Write-Info "    npm no esta instalado o no esta en el PATH. Omitiendo."
+        $script:Skipped.Add('npm: no disponible')
+        return
+    }
+    if (-not (Test-Internet -VerboseMode)) { Write-ErrMsg "❌ Sin Internet. Omitiendo npm."; return }
+    try {
+        # 'npm outdated' devuelve codigo 1 cuando hay paquetes desactualizados; no es un error.
+        $json = (& $npm.Source outdated -g --json 2>$null | Out-String).Trim()
+        $outdated = if ($json) { $json | ConvertFrom-Json -ErrorAction Stop } else { $null }
+        $names = @(if ($outdated) { $outdated.PSObject.Properties.Name })
+        if ($names.Count -eq 0) { Write-Ok "✅ No hay actualizaciones npm disponibles."; return }
+        Write-WarnMsg ("    📋 Actualizaciones disponibles: {0}" -f $names.Count)
+        foreach ($n in $names) {
+            $o = $outdated.$n
+            Write-Host ("      • {0}: {1} -> {2}" -f $n, $o.current, $o.latest) -ForegroundColor White
+        }
+        if ($DryRun) { Write-WarnMsg "DryRun: no se instala nada con npm."; return }
+        & $npm.Source update -g --no-fund --no-audit
+        if ($LASTEXITCODE -ne 0) {
+            $script:Failures.Add("npm update -g: codigo $LASTEXITCODE")
+            Write-ErrMsg "    ❌ npm update -g termino con codigo $LASTEXITCODE"
+        } else {
+            $remaining = @()
+            try {
+                $json2 = (& $npm.Source outdated -g --json 2>$null | Out-String).Trim()
+                if ($json2) { $remaining = @(($json2 | ConvertFrom-Json).PSObject.Properties.Name) }
+            } catch {}
+            foreach ($n in $names) {
+                if ($n -in $remaining) { $script:Failures.Add("npm ${n}: sigue desactualizado") }
+                else { $script:Successes.Add("npm $n") }
+            }
+            Write-Ok "✅ npm: actualizacion global finalizada."
+        }
+    } catch {
+        $script:Failures.Add("npm: $($_.Exception.Message)")
+        Write-ErrMsg "    ❌ Error npm: $($_.Exception.Message)"
     }
 }
 
@@ -1147,7 +1194,7 @@ function Test-WinGetMsixPackage {
 }
 
 function Update-WinGetApps {
-    Write-Section 2 5 'Aplicaciones (WinGet)'
+    Write-Section 3 6 'Aplicaciones (WinGet)'
     if (-not (Test-WinGetInstalled) -or $ForceWinGetReinstall) {
         Write-WarnMsg "WinGet no esta disponible o se solicito reinstalacion."
         $installApproved = $ForceWinGetReinstall -or (Confirm-WinGetInstallation)
@@ -1280,7 +1327,7 @@ function Update-WinGetApps {
 # Microsoft Store
 # -------------------------
 function Update-MicrosoftStore {
-    Write-Section 3 5 'Microsoft Store'
+    Write-Section 4 6 'Microsoft Store'
     if ($SkipStore) { Write-WarnMsg "ℹ️ Se solicitó omitir Microsoft Store."; return }
     if ($DryRun) { Write-WarnMsg "ℹ️ DryRun: se omite Microsoft Store."; return }
     if ($ScheduledRun) { Write-WarnMsg "ℹ️ Ejecución programada (SYSTEM, sin sesión de usuario): se omite Microsoft Store."; return }
@@ -1705,7 +1752,7 @@ function Write-DevicesWithoutDriver {
 }
 
 function Update-VendorDrivers {
-    Write-Section 4 5 'Drivers del fabricante e Intel'
+    Write-Section 5 6 'Drivers del fabricante e Intel'
     $sources = @($script:UpdaterConfig.Drivers.Sources)
     if (-not @($sources | Where-Object { $_ -in @('Oem','Intel') }).Count) { Write-Info '    Fuentes Oem e Intel desactivadas en la configuracion.'; return }
     # HP Image Assistant, Dell Command | Update, LSUClient y el catalogo de Intel son para equipos cliente.
@@ -1733,7 +1780,7 @@ function Get-UniqueWindowsUpdates {
 }
 
 function Update-WindowsDriversAndUpdates {
-    Write-Section 5 5 'Windows Update (sistema y drivers)'
+    Write-Section 6 6 'Windows Update (sistema y drivers)'
     if (-not (Test-IsAdmin)) { Write-WarnMsg "ℹ️ Ejecuta como Administrador para aplicar Windows Update sin restricciones."; }
     if (-not (Test-Internet -VerboseMode)) { Write-ErrMsg "❌ Sin Internet. Abortando Windows Update."; return }
 
@@ -2042,6 +2089,7 @@ if (-not $script:UpdaterMutex) {
 Configure-UpdaterScheduledTask
 if (-not $SkipLegacyTaskMigration) { Invoke-LegacyTaskMigration }
 Update-RuckZuckApps
+Update-NpmPackages
 Update-WinGetApps
 Update-MicrosoftStore
 Update-VendorDrivers
