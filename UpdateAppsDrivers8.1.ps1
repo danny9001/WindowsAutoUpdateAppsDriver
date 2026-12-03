@@ -750,8 +750,10 @@ function Update-NpmPackages {
     try {
         # 'npm outdated' devuelve codigo 1 cuando hay paquetes desactualizados; no es un error.
         $json = (& $npm.Source outdated -g --json 2>$null | Out-String).Trim()
-        $outdated = if ($json) { $json | ConvertFrom-Json -ErrorAction Stop } else { $null }
-        $names = @(if ($outdated) { $outdated.PSObject.Properties.Name })
+        if ($LASTEXITCODE -notin @(0, 1)) { throw "npm outdated fallo con codigo $LASTEXITCODE" }
+        try { $outdated = if ($json) { $json | ConvertFrom-Json -ErrorAction Stop } else { $null } }
+        catch { throw "No se pudo interpretar la salida de npm outdated: $($_.Exception.Message)" }
+        $names = @(@(if ($outdated) { $outdated.PSObject.Properties.Name }) | Where-Object { $_ })
         if ($names.Count -eq 0) { Write-Ok "✅ No hay actualizaciones npm disponibles."; return }
         Write-WarnMsg ("    📋 Actualizaciones disponibles: {0}" -f $names.Count)
         foreach ($n in $names) {
@@ -759,15 +761,17 @@ function Update-NpmPackages {
             Write-Host ("      • {0}: {1} -> {2}" -f $n, $o.current, $o.latest) -ForegroundColor White
         }
         if ($DryRun) { Write-WarnMsg "DryRun: no se instala nada con npm."; return }
-        & $npm.Source update -g --no-fund --no-audit
+        $updateOutput = @(& $npm.Source update -g --no-fund --no-audit 2>&1)
+        $updateOutput | ForEach-Object { Write-Detail "$_" }
         if ($LASTEXITCODE -ne 0) {
-            $script:Failures.Add("npm update -g: codigo $LASTEXITCODE")
-            Write-ErrMsg "    ❌ npm update -g termino con codigo $LASTEXITCODE"
+            $reason = @($updateOutput | Where-Object { "$_" -match 'npm (ERR|error)' } | Select-Object -Last 1)
+            $script:Failures.Add("npm update -g: codigo $LASTEXITCODE$(if ($reason) { ' - ' + ("$($reason[0])" -replace '^npm (ERR!|error)\s*','').Trim() })")
+            Write-ErrMsg "    ❌ npm update -g termino con codigo $LASTEXITCODE (si es EACCES/EPERM, ejecute como Administrador)"
         } else {
             $remaining = @()
             try {
                 $json2 = (& $npm.Source outdated -g --json 2>$null | Out-String).Trim()
-                if ($json2) { $remaining = @(($json2 | ConvertFrom-Json).PSObject.Properties.Name) }
+                if ($json2) { $remaining = @(($json2 | ConvertFrom-Json).PSObject.Properties.Name | Where-Object { $_ }) }
             } catch {}
             foreach ($n in $names) {
                 if ($n -in $remaining) { $script:Failures.Add("npm ${n}: sigue desactualizado") }
