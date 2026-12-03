@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Distribuye UpdateAppsDrivers8.1.ps1 por WinRM y programa una ejecucion puntual.
+  Distribuye UpdateAppsDrivers8.2.ps1 por WinRM y programa una ejecucion puntual.
 .DESCRIPTION
   Solicita credenciales una vez, no las guarda y registra la tarea como SYSTEM.
   La fecha y hora se interpretan en la zona horaria local de cada destino.
@@ -22,7 +22,7 @@ param(
     [string]$ComputerListPath,
     [string]$UpdateAt,
     [System.Management.Automation.PSCredential]$Credential,
-    [string]$SourceScript = (Join-Path $PSScriptRoot 'UpdateAppsDrivers8.1.ps1'),
+    [string]$SourceScript = (Join-Path $PSScriptRoot 'UpdateAppsDrivers8.2.ps1'),
     [string]$RemoteFolder = 'C:\ProgramData\GenIT\UpdateAppsDrivers',
     [switch]$RunNow,
     [switch]$UpdaterVerbose,
@@ -79,13 +79,13 @@ function Invoke-UpdaterDeployment {
             $reuse=$false
             $existingTask=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
             if ($existingTask) {
-                $scriptArgument='"'+(Join-Path $folder 'UpdateAppsDrivers8.1.ps1')+'"'
+                $scriptArgument='"'+(Join-Path $folder 'UpdateAppsDrivers8.2.ps1')+'"'
                 if ($existingTask.Description -ne 'Ejecucion puntual del actualizador GenIT' -or -not @($existingTask.Actions | Where-Object { "$($_.Arguments)".Contains($scriptArgument) }).Count) { throw "La tarea $name ya existe y no es de este despliegue; no sera reemplazada." }
                 if ("$($existingTask.State)" -eq 'Running') { throw "La tarea $name se esta ejecutando; reintente cuando termine." }
                 $reuse=$true
             }
             if (-not (Test-Path -LiteralPath $folder)) { New-Item -Path $folder -ItemType Directory -Force -ErrorAction Stop | Out-Null }
-            $existingConfig=Join-Path $folder 'UpdateAppsDrivers8.1.config.json'
+            $existingConfig=Join-Path $folder 'UpdateAppsDrivers8.2.config.json'
             if (Test-Path -LiteralPath $existingConfig) {
                 try {
                     $parsedConfig=Get-Content -LiteralPath $existingConfig -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
@@ -93,7 +93,7 @@ function Invoke-UpdaterDeployment {
                 }
                 catch { throw "La configuracion existente no es JSON valido: $existingConfig. $($_.Exception.Message)" }
             }
-            $stage=Join-Path $folder ('UpdateAppsDrivers8.1.'+[guid]::NewGuid().ToString('N')+'.staging')
+            $stage=Join-Path $folder ('UpdateAppsDrivers8.2.'+[guid]::NewGuid().ToString('N')+'.staging')
             [pscustomobject]@{Stage=$stage; Reuse=$reuse; TimeZone=(Get-TimeZone).Id; LocalTime=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss')}
         }
         $stageFile=$prepare.Stage
@@ -113,8 +113,8 @@ function Invoke-UpdaterDeployment {
                 if (-not $existingTask) { throw "La tarea $name desaparecio durante el despliegue; reintente." }
                 if ("$($existingTask.State)" -eq 'Running') { throw "La tarea $name se esta ejecutando; reintente cuando termine." }
             }
-            $destination=Join-Path $folder 'UpdateAppsDrivers8.1.ps1'
-            $configuration=Join-Path $folder 'UpdateAppsDrivers8.1.config.json'
+            $destination=Join-Path $folder 'UpdateAppsDrivers8.2.ps1'
+            $configuration=Join-Path $folder 'UpdateAppsDrivers8.2.config.json'
             $backup=$null
             if (Test-Path -LiteralPath $destination) {
                 $backup=$destination+'.backup-'+(Get-Date -Format 'yyyyMMdd-HHmmss')+'-'+[guid]::NewGuid().ToString('N')
@@ -156,7 +156,7 @@ function Invoke-UpdaterDeployment {
                     foreach ($action in @($task.Actions)) {
                         foreach ($match in [regex]::Matches("$($action.Execute) $($action.Arguments)", '(?i)-File\s+(?:"([^"]+)"|(\S+))')) {
                             $path=if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
-                            if ((Split-Path -Path $path -Leaf) -ine 'UpdateAppsDrivers8.1.ps1') { continue }
+                            if ((Split-Path -Path $path -Leaf) -ine 'UpdateAppsDrivers8.2.ps1') { continue }
                             if (-not [IO.Path]::IsPathRooted($path) -and $action.WorkingDirectory) { $path=Join-Path $action.WorkingDirectory $path }
                             if ($path -notmatch '^[A-Za-z]:\\') { continue }
                             try { $path=[IO.Path]::GetFullPath($path) } catch { continue }

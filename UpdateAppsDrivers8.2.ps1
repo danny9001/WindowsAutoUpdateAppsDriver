@@ -51,7 +51,7 @@
   Carpeta para descargas y logs (por defecto, carpeta del script).
 
 .NOTES
-  - Lee UpdateAppsDrivers8.1.config.json junto al script; lo crea sin preguntas si falta.
+  - Lee UpdateAppsDrivers8.2.config.json junto al script; lo crea sin preguntas si falta.
   - En Windows Server se omiten tareas de Microsoft Store.
   - Requiere privilegios de admin para partes de Windows Update e instalación de PS7.
 #>
@@ -120,7 +120,7 @@ function Save-UpdaterConfiguration {
 }
 
 function Initialize-UpdaterConfiguration {
-    $script:UpdaterConfigPath = Join-Path (Split-Path -Parent $script:UpdaterScriptPath) 'UpdateAppsDrivers8.1.config.json'
+    $script:UpdaterConfigPath = Join-Path (Split-Path -Parent $script:UpdaterScriptPath) 'UpdateAppsDrivers8.2.config.json'
     $script:UpdaterConfig = [pscustomobject]@{
         AskQuestions = $false
         SkipStore = $false
@@ -365,7 +365,7 @@ function Ensure-PowerShell7 {
 
 # Mutex global del actualizador; devuelve $null si otra ejecucion lo tiene. Uno abandonado (proceso terminado) cuenta como tomado.
 function Enter-UpdaterSingleInstance {
-    param([string]$Name = 'Global\GenIT-UpdateAppsDrivers8.1')
+    param([string]$Name = 'Global\GenIT-UpdateAppsDrivers8.2')
     $mutex = $null
     try {
         $mutex = [Threading.Mutex]::new($false, $Name)
@@ -570,7 +570,7 @@ function Download-RZGet {
     Set-Tls12Enable; Set-ProxyDefaults
     $staged = [Collections.Generic.List[object]]::new()
     try {
-        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/rzander/ruckzuck/releases/latest' -Headers @{ 'User-Agent'='UpdateAppsDrivers8.1' } -ErrorAction Stop
+        $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/rzander/ruckzuck/releases/latest' -Headers @{ 'User-Agent'='UpdateAppsDrivers8.2' } -ErrorAction Stop
         # Se descargan y verifican ambos archivos antes de reemplazar alguno, para no mezclar versiones.
         foreach ($target in @($dest, $destConfig)) {
             $name = Split-Path -Leaf $target
@@ -737,6 +737,15 @@ function Update-RuckZuckApps {
 # -------------------------
 # npm (paquetes globales)
 # -------------------------
+function Get-NpmBlockedScriptPackages {
+    # Extrae los nombres de paquete de los avisos "npm warn install-scripts   nombre@version (install: ...)".
+    param([object[]]$Lines)
+    $names = foreach ($line in $Lines) {
+        if ("$line" -match '^\s*npm warn install-scripts\s+((?:@[^/\s@]+/)?[^@\s/]+)@\S+\s+\(') { $Matches[1] }
+    }
+    return @($names | Select-Object -Unique)
+}
+
 function Update-NpmPackages {
     Write-Section 2 6 'Paquetes globales (npm)'
     $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -761,12 +770,43 @@ function Update-NpmPackages {
             Write-Host ("      • {0}: {1} -> {2}" -f $n, $o.current, $o.latest) -ForegroundColor White
         }
         if ($DryRun) { Write-WarnMsg "DryRun: no se instala nada con npm."; return }
-        $updateOutput = @(& $npm.Source update -g --no-fund --no-audit 2>&1)
-        $updateOutput | ForEach-Object { Write-Detail "$_" }
-        if ($LASTEXITCODE -ne 0) {
+        # Errores transitorios (red, archivos en uso) se reintentan hasta 2 veces.
+        $transient = 'ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|EBUSY|EMFILE|ENOTEMPTY|network'
+        $updateOutput = @(); $attempt = 0
+        do {
+            $attempt++
+            if ($attempt -gt 1) { Write-WarnMsg "    ↻ Reintento $attempt de npm update -g tras error transitorio..."; Start-Sleep -Seconds 5 }
+            $updateOutput = @(& $npm.Source update -g --no-fund --no-audit 2>&1)
+            $updateOutput | ForEach-Object { Write-Detail "$_" }
+            $updateCode = $LASTEXITCODE
+        } while ($updateCode -ne 0 -and $attempt -lt 3 -and (($updateOutput -join "`n") -match $transient))
+
+        # npm 11+/12 bloquea los scripts de instalacion de paquetes que no estan en 'allow-scripts'
+        # ("install-scripts ... blocked"). Se autorizan (y se reconstruyen) los paquetes globales afectados.
+        $blocked = @(Get-NpmBlockedScriptPackages -Lines $updateOutput)
+        if ($blocked.Count -gt 0) {
+            Write-WarnMsg ("    ⚠️ npm bloqueo scripts de instalacion de: {0}" -f ($blocked -join ', '))
+            try {
+                $current = (& $npm.Source config get allow-scripts 2>$null | Out-String).Trim()
+                $existing = @(if ($current -and $current -notmatch '^(undefined|null)$') { $current -split '[,\s]+' })
+                $merged = @(@($existing) + @($blocked) | Where-Object { $_ } | Select-Object -Unique)
+                $setOutput = @(& $npm.Source config set "allow-scripts=$($merged -join ',')" --location=user 2>&1)
+                if ($LASTEXITCODE -ne 0) { throw "npm config set allow-scripts fallo ($LASTEXITCODE): $($setOutput -join ' ')" }
+                Write-Ok "    ✅ Autorizados en la configuracion de usuario de npm: $($blocked -join ', ')"
+                $rebuildOutput = @(& $npm.Source rebuild -g @blocked 2>&1)
+                $rebuildOutput | ForEach-Object { Write-Detail "$_" }
+                if ($LASTEXITCODE -ne 0) { throw "npm rebuild -g fallo ($LASTEXITCODE): $((@($rebuildOutput | Where-Object { "$_" -match 'npm (ERR|error)' }) | Select-Object -Last 1))" }
+                Write-Ok "    ✅ Scripts de instalacion ejecutados (npm rebuild -g)."
+                $script:Successes.Add("npm scripts autorizados: $($blocked -join ', ')")
+            } catch {
+                $script:Failures.Add("npm scripts bloqueados ($($blocked -join ', ')): $($_.Exception.Message)")
+                Write-ErrMsg "    ❌ No se pudieron autorizar/reconstruir: $($_.Exception.Message)"
+            }
+        }
+        if ($updateCode -ne 0) {
             $reason = @($updateOutput | Where-Object { "$_" -match 'npm (ERR|error)' } | Select-Object -Last 1)
-            $script:Failures.Add("npm update -g: codigo $LASTEXITCODE$(if ($reason) { ' - ' + ("$($reason[0])" -replace '^npm (ERR!|error)\s*','').Trim() })")
-            Write-ErrMsg "    ❌ npm update -g termino con codigo $LASTEXITCODE (si es EACCES/EPERM, ejecute como Administrador)"
+            $script:Failures.Add("npm update -g: codigo $updateCode$(if ($reason) { ' - ' + ("$($reason[0])" -replace '^npm (ERR!|error)\s*','').Trim() })")
+            Write-ErrMsg "    ❌ npm update -g termino con codigo $updateCode (si es EACCES/EPERM, ejecute como Administrador)"
         } else {
             $remaining = @()
             try {
@@ -1900,13 +1940,13 @@ function Configure-UpdaterScheduledTask {
 }
 
 function Get-UpdaterTaskName {
-    # Un nombre por ruta del script: varias copias de la 8.1 en un equipo no se pisan.
+    # Un nombre por ruta del script: varias copias de la 8.2 en un equipo no se pisan.
     $scriptPath = $script:UpdaterScriptPath
     if (-not $scriptPath -or -not (Test-Path -LiteralPath $scriptPath)) { throw 'Se requiere ejecutar el script desde un archivo guardado.' }
     $hashAlgorithm = [Security.Cryptography.SHA256]::Create()
     try { $pathHash = [BitConverter]::ToString($hashAlgorithm.ComputeHash([Text.Encoding]::UTF8.GetBytes($scriptPath.ToLowerInvariant()))).Replace('-', '').Substring(0, 12) }
     finally { $hashAlgorithm.Dispose() }
-    return "UpdateAppsDrivers8.1-$pathHash"
+    return "UpdateAppsDrivers8.2-$pathHash"
 }
 
 function Register-UpdaterScheduledTask {
@@ -1950,13 +1990,13 @@ function Register-UpdaterScheduledTask {
 }
 
 function Get-LegacyUpdaterTasks {
-    # Tareas de versiones anteriores: DailyUpdateAppsDrivers (CreateTask.ps1) o acciones hacia UpdateAppsDrivers*.ps1 que no son la 8.1.
+    # Tareas de versiones anteriores: DailyUpdateAppsDrivers (CreateTask.ps1) o acciones hacia UpdateAppsDrivers*.ps1 que no son la 8.2.
     @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
         $task = $_
         if ($task.TaskName -eq 'DailyUpdateAppsDrivers') { return $true }
         foreach ($action in @($task.Actions)) {
             foreach ($match in [regex]::Matches("$($action.Execute) $($action.Arguments)", '(?i)UpdateAppsDrivers[\w.\-]*\.ps1')) {
-                if ($match.Value -ine 'UpdateAppsDrivers8.1.ps1') { return $true }
+                if ($match.Value -ine 'UpdateAppsDrivers8.2.ps1') { return $true }
             }
         }
         return $false
@@ -1982,7 +2022,7 @@ function Get-LegacyTaskSchedule {
 }
 
 function Invoke-LegacyTaskMigration {
-    # Crea (o conserva) la tarea de la 8.1, la verifica y despues elimina las tareas de versiones anteriores.
+    # Crea (o conserva) la tarea de la 8.2, la verifica y despues elimina las tareas de versiones anteriores.
     if (-not (Test-IsAdmin)) { return }
     try { $legacy = @(Get-LegacyUpdaterTasks) } catch { Write-WarnMsg "No se pudieron revisar tareas anteriores: $($_.Exception.Message)"; return }
     Write-Diag ("Tareas de versiones anteriores encontradas: {0}" -f $legacy.Count)

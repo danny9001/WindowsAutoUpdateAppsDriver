@@ -6,7 +6,7 @@
 
 # EN VERSION
 
-`UpdateAppsDrivers8.1.ps1` automatically updates applications, Microsoft Store apps, drivers and Windows on a Windows machine, and can schedule itself as a weekly task.
+`UpdateAppsDrivers8.2.ps1` automatically updates applications, Microsoft Store apps, drivers and Windows on a Windows machine, and can schedule itself as a weekly task.
 
 ## Requirements
 
@@ -16,13 +16,14 @@
 
 ## What it does
 
-The run is organised in five numbered steps:
+The run is organised in six numbered steps:
 
 1. **RuckZuck (RZGet)** – checks the *machine* and *user* scopes separately and updates each app one by one.
-2. **WinGet** – lists pending upgrades in a table, then upgrades package by package (one failure never blocks the rest). Installs WinGet automatically if missing (LTSC/Server included).
-3. **Microsoft Store** – `wsreset` + `winget upgrade --source msstore`. Skipped on Windows Server and in scheduled runs.
-4. **Manufacturer and Intel drivers** – the computer maker's official tool (HP Image Assistant, Dell Command | Update, Lenovo LSUClient) for drivers, BIOS and firmware, then newer Intel drivers from the Intel Driver & Support Assistant catalog (SHA-1 and Intel signature checked, installed only if newer). Devices without a driver are named from pci.ids. See `CONFIGURACION-8.1.md`.
-5. **Windows Update** – patches and drivers through the `PSWindowsUpdate` module.
+2. **npm** – updates global npm packages (`npm outdated -g` → `npm update -g`) and verifies the result. Retries transient errors (network, locked files) up to 2 times; if npm 11+ blocks install scripts (`install-scripts ... blocked`), the affected packages are added to the user `allow-scripts` setting (merged with the existing one) and rebuilt with `npm rebuild -g`. Skipped if npm is not installed.
+3. **WinGet** – lists pending upgrades in a table, then upgrades package by package (one failure never blocks the rest). Installs WinGet automatically if missing (LTSC/Server included).
+4. **Microsoft Store** – `wsreset` + `winget upgrade --source msstore`. Skipped on Windows Server and in scheduled runs.
+5. **Manufacturer and Intel drivers** – the computer maker's official tool (HP Image Assistant, Dell Command | Update, Lenovo LSUClient) for drivers, BIOS and firmware, then newer Intel drivers from the Intel Driver & Support Assistant catalog (SHA-1 and Intel signature checked, installed only if newer). Devices without a driver are named from pci.ids. See `CONFIGURACION-8.2.md`.
+6. **Windows Update** – patches and drivers through the `PSWindowsUpdate` module.
 
 At the end it prints a summary (successful / skipped / with problems / reboot pending) and exits with code `1` if anything failed, so the Task Scheduler shows the real status.
 
@@ -30,16 +31,16 @@ At the end it prints a summary (successful / skipped / with problems / reboot pe
 
 ```powershell
 # Interactive run (asks once whether to create the weekly task)
-.\UpdateAppsDrivers8.1.ps1
+.\UpdateAppsDrivers8.2.ps1
 
 # Only list what is pending, install nothing
-.\UpdateAppsDrivers8.1.ps1 -DryRun
+.\UpdateAppsDrivers8.2.ps1 -DryRun
 
 # Do not ask about the scheduled task
-.\UpdateAppsDrivers8.1.ps1 -SkipScheduleTask
+.\UpdateAppsDrivers8.2.ps1 -SkipScheduleTask
 
 # Detailed diagnostics: machine context, every external command with exit code and duration
-.\UpdateAppsDrivers8.1.ps1 -Verbose -DryRun
+.\UpdateAppsDrivers8.2.ps1 -Verbose -DryRun
 ```
 
 ## Parameters
@@ -64,7 +65,7 @@ At the end it prints a summary (successful / skipped / with problems / reboot pe
 
 ## Scheduled task
 
-On the first interactive run the script offers to create a weekly task (`UpdateAppsDrivers8.1-<hash>`) that runs as SYSTEM at the day and time you choose. It runs on battery, only if the network is available, and has a 4-hour limit. Once it exists the script does not ask again; use `-ReconfigureTask` to change it. Keep the script in the same path the task points to. Tasks left by earlier versions (`DailyUpdateAppsDrivers` or actions running `UpdateAppsDrivers3/7.x/8/Silence.ps1`) are replaced: the 8.1 task is created with the same day and time, verified, and then the old tasks are deleted.
+On the first interactive run the script offers to create a weekly task (`UpdateAppsDrivers8.2-<hash>`) that runs as SYSTEM at the day and time you choose. It runs on battery, only if the network is available, and has a 4-hour limit. Once it exists the script does not ask again; use `-ReconfigureTask` to change it. Keep the script in the same path the task points to. Tasks left by earlier versions (`DailyUpdateAppsDrivers` or actions running `UpdateAppsDrivers3/7.x/8/Silence.ps1`) are replaced: the 8.2 task is created with the same day and time, verified, and then the old tasks are deleted.
 
 ## Logs and safety
 
@@ -82,7 +83,7 @@ They extract functions from the script and mock cmdlets; they do not update anyt
 
 ## Archive
 
-Earlier versions (7.1, 7.2, 8, Silence) and scripts replaced by 8.1 (`CreateTask.ps1`, `Reinstalar-WinGet.ps1`, `Advanced-DriverDownloader*.ps1`) are kept in `archive/` for reference; they are no longer maintained. Completed OpenSpec changes are in `openspec/changes/archive/`.
+Earlier versions (7.1, 7.2, 8, 8.1, Silence) and scripts replaced by 8.2 (`CreateTask.ps1`, `Reinstalar-WinGet.ps1`, `Advanced-DriverDownloader*.ps1`) are kept in `archive/` for reference; they are no longer maintained. Completed OpenSpec changes are in `openspec/changes/archive/`.
 
 ## Credits
 
@@ -94,7 +95,7 @@ Earlier versions (7.1, 7.2, 8, Silence) and scripts replaced by 8.1 (`CreateTask
 
 # ES VERSION
 
-`UpdateAppsDrivers8.1.ps1` actualiza automáticamente aplicaciones, apps de Microsoft Store, drivers y Windows, y puede programarse solo como tarea semanal.
+`UpdateAppsDrivers8.2.ps1` actualiza automáticamente aplicaciones, apps de Microsoft Store, drivers y Windows, y puede programarse solo como tarea semanal.
 
 ## Requisitos
 
@@ -104,13 +105,14 @@ Earlier versions (7.1, 7.2, 8, Silence) and scripts replaced by 8.1 (`CreateTask
 
 ## Qué hace
 
-La ejecución se organiza en cinco pasos numerados:
+La ejecución se organiza en seis pasos numerados:
 
 1. **RuckZuck (RZGet)** – revisa por separado los ámbitos *máquina* y *usuario* y actualiza cada app una por una.
-2. **WinGet** – muestra los pendientes en una tabla y actualiza paquete por paquete (un fallo no bloquea al resto). Instala WinGet automáticamente si falta (incluye LTSC/Server).
-3. **Microsoft Store** – `wsreset` + `winget upgrade --source msstore`. Se omite en Windows Server y en ejecuciones programadas.
-4. **Drivers del fabricante e Intel** – la herramienta oficial del fabricante del equipo (HP Image Assistant, Dell Command | Update, Lenovo LSUClient) para drivers, BIOS y firmware, y luego los drivers más nuevos de Intel desde el catálogo de Intel Driver & Support Assistant (con SHA-1 y firma de Intel verificados, solo si son más nuevos). Los dispositivos sin driver se nombran con pci.ids. Ver `CONFIGURACION-8.1.md`.
-5. **Windows Update** – parches y drivers mediante el módulo `PSWindowsUpdate`.
+2. **npm** – actualiza los paquetes globales de npm (`npm outdated -g` → `npm update -g`) y verifica el resultado. Reintenta errores transitorios (red, archivos en uso) hasta 2 veces; si npm 11+ bloquea scripts de instalación (`install-scripts ... blocked`), los paquetes afectados se añaden a `allow-scripts` del usuario (fusionado con el existente) y se reconstruyen con `npm rebuild -g`. Se omite si npm no está instalado.
+3. **WinGet** – muestra los pendientes en una tabla y actualiza paquete por paquete (un fallo no bloquea al resto). Instala WinGet automáticamente si falta (incluye LTSC/Server).
+4. **Microsoft Store** – `wsreset` + `winget upgrade --source msstore`. Se omite en Windows Server y en ejecuciones programadas.
+5. **Drivers del fabricante e Intel** – la herramienta oficial del fabricante del equipo (HP Image Assistant, Dell Command | Update, Lenovo LSUClient) para drivers, BIOS y firmware, y luego los drivers más nuevos de Intel desde el catálogo de Intel Driver & Support Assistant (con SHA-1 y firma de Intel verificados, solo si son más nuevos). Los dispositivos sin driver se nombran con pci.ids. Ver `CONFIGURACION-8.2.md`.
+6. **Windows Update** – parches y drivers mediante el módulo `PSWindowsUpdate`.
 
 Al final imprime un resumen (correctos / omitidos / con problemas / reinicio pendiente) y termina con código `1` si algo falló, de modo que el Programador de tareas muestra el estado real.
 
@@ -118,16 +120,16 @@ Al final imprime un resumen (correctos / omitidos / con problemas / reinicio pen
 
 ```powershell
 # Ejecución interactiva (pregunta una vez si crear la tarea semanal)
-.\UpdateAppsDrivers8.1.ps1
+.\UpdateAppsDrivers8.2.ps1
 
 # Solo listar lo pendiente, sin instalar nada
-.\UpdateAppsDrivers8.1.ps1 -DryRun
+.\UpdateAppsDrivers8.2.ps1 -DryRun
 
 # No preguntar por la tarea programada
-.\UpdateAppsDrivers8.1.ps1 -SkipScheduleTask
+.\UpdateAppsDrivers8.2.ps1 -SkipScheduleTask
 
 # Diagnóstico detallado: contexto del equipo, cada comando externo con código y duración
-.\UpdateAppsDrivers8.1.ps1 -Verbose -DryRun
+.\UpdateAppsDrivers8.2.ps1 -Verbose -DryRun
 ```
 
 ## Parámetros
@@ -152,7 +154,7 @@ Al final imprime un resumen (correctos / omitidos / con problemas / reinicio pen
 
 ## Tarea programada
 
-En la primera ejecución interactiva el script ofrece crear una tarea semanal (`UpdateAppsDrivers8.1-<hash>`) que corre como SYSTEM el día y la hora que elija. Funciona con batería, solo si hay red y tiene un límite de 4 horas. Una vez creada no vuelve a preguntar; use `-ReconfigureTask` para modificarla. Conserve el script en la misma ruta a la que apunta la tarea. Las tareas que dejaron versiones anteriores (`DailyUpdateAppsDrivers` o acciones que ejecutan `UpdateAppsDrivers3/7.x/8/Silence.ps1`) se reemplazan: se crea la tarea de la 8.1 con el mismo día y hora, se verifica y luego se eliminan las anteriores.
+En la primera ejecución interactiva el script ofrece crear una tarea semanal (`UpdateAppsDrivers8.2-<hash>`) que corre como SYSTEM el día y la hora que elija. Funciona con batería, solo si hay red y tiene un límite de 4 horas. Una vez creada no vuelve a preguntar; use `-ReconfigureTask` para modificarla. Conserve el script en la misma ruta a la que apunta la tarea. Las tareas que dejaron versiones anteriores (`DailyUpdateAppsDrivers` o acciones que ejecutan `UpdateAppsDrivers3/7.x/8/Silence.ps1`) se reemplazan: se crea la tarea de la 8.2 con el mismo día y hora, se verifica y luego se eliminan las anteriores.
 
 ## Logs y seguridad
 
@@ -170,7 +172,7 @@ Extraen funciones del script y simulan cmdlets; no actualizan nada ni registran 
 
 ## Archivo
 
-Las versiones anteriores (7.1, 7.2, 8, Silence) y los scripts reemplazados por 8.1 (`CreateTask.ps1`, `Reinstalar-WinGet.ps1`, `Advanced-DriverDownloader*.ps1`) se conservan en `archive/` como referencia; ya no se mantienen. Los changes OpenSpec terminados están en `openspec/changes/archive/`.
+Las versiones anteriores (7.1, 7.2, 8, 8.1, Silence) y los scripts reemplazados por 8.2 (`CreateTask.ps1`, `Reinstalar-WinGet.ps1`, `Advanced-DriverDownloader*.ps1`) se conservan en `archive/` como referencia; ya no se mantienen. Los changes OpenSpec terminados están en `openspec/changes/archive/`.
 
 ## Créditos
 
