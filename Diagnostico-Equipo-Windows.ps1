@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Herramienta de diagnostico integral, remediacion segura y respaldo de eventos para equipos Windows DIMA.
+    Herramienta de diagnostico integral, remediacion segura y respaldo de eventos para equipos Windows.
 
 .DESCRIPTION
     Detecta fallas activas en Event Log (System/Application), WHfB/TPM (0xC0090016),
@@ -23,11 +23,11 @@
     Ejecuta Fix o BackupLogs sin pedir confirmacion interactiva.
 
 .EXAMPLE
-    .\Diagnostico-Equipo-DIMA.ps1
+    .\Diagnostico-Equipo-Windows.ps1
     Abre el menu interactivo.
 
 .EXAMPLE
-    .\Diagnostico-Equipo-DIMA.ps1 -Action Export -Days 7
+    .\Diagnostico-Equipo-Windows.ps1 -Action Export -Days 7
     Ejecuta diagnostico completo y exporta CSV y XLS sin menu.
 #>
 [CmdletBinding()]
@@ -273,7 +273,7 @@ function Get-EventLogFindings {
 }
 
 function Get-WhfbTpmFindings {
-    # Caso historico DIMA (nbk-mjordan): TPM sano pero contenedor NGC corrupto (0xC0090016)
+    # Caso conocido: TPM sano pero contenedor NGC corrupto (0xC0090016)
     $list = New-Object System.Collections.Generic.List[object]
 
     try {
@@ -335,7 +335,7 @@ function Get-WhfbTpmFindings {
 }
 
 function Get-LanmanWorkstationFindings {
-    # Caso historico DIMA (lpzvmad01): DependOnService vacio impide arrancar LanmanWorkstation y Netlogon
+    # Caso conocido: DependOnService vacio impide arrancar LanmanWorkstation y Netlogon
     $list = New-Object System.Collections.Generic.List[object]
     $regPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanWorkstation'
     try {
@@ -365,7 +365,7 @@ function Get-LanmanWorkstationFindings {
 }
 
 function Get-HyperVSwitchFindings {
-    # Caso historico DIMA: vEthernet (Default Switch) interfiere con Galaxy Connect / Wi-Fi Direct
+    # Caso conocido: vEthernet (Default Switch) interfiere con Galaxy Connect / Wi-Fi Direct
     $list = New-Object System.Collections.Generic.List[object]
     $adapter = Get-NetAdapter -Name 'vEthernet (Default Switch)' -ErrorAction SilentlyContinue
     if ($adapter -and $adapter.Status -eq 'Up') {
@@ -987,7 +987,7 @@ function Show-Menu {
     while ($true) {
         Write-Host ''
         Write-Host '========================================================' -ForegroundColor Cyan
-        Write-Host "  DIAGNOSTICO INTEGRAL DE EQUIPO DIMA ($env:COMPUTERNAME)" -ForegroundColor Cyan
+        Write-Host "  DIAGNOSTICO INTEGRAL DE EQUIPO WINDOWS ($env:COMPUTERNAME)" -ForegroundColor Cyan
         Write-Host "  Admin: $(Test-IsAdmin) | Ventana eventos: $Days dias" -ForegroundColor Gray
         Write-Host '========================================================' -ForegroundColor Cyan
         Write-Host '  1) Ejecutar diagnostico completo (tabla en pantalla)'

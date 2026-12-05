@@ -17,6 +17,17 @@
 .PARAMETER ScheduledRun
   Uso interno de la tarea programada: omite preguntas e instala WinGet si falta.
 
+.PARAMETER UserRun
+  Uso interno de la tarea de usuario (sin elevar, al iniciar sesion): actualiza solo lo que SYSTEM no puede
+  (WinGet de ambito usuario/MSIX, RuckZuck --user, Store, npm). No toca drivers ni Windows Update.
+  La tarea SYSTEM (-ScheduledRun) la registra automaticamente. Maximo una ejecucion por usuario cada 7 dias.
+
+.PARAMETER Now
+  Con -UserRun: ignora el limite de una ejecucion por semana (lo usa la pasada sin elevar de una ejecucion manual).
+
+.PARAMETER SkipUserPass
+  En una ejecucion manual como administrador, no lanzar al final la pasada sin elevar para paquetes de ambito usuario.
+
 .PARAMETER SkipScheduleTask
   No preguntar por la tarea programada.
 
@@ -62,6 +73,9 @@ param(
     [switch]$SkipStore,
     [switch]$ForceWinGetReinstall,
     [switch]$ScheduledRun,
+    [switch]$UserRun,
+    [switch]$Now,
+    [switch]$SkipUserPass,
     [switch]$SkipScheduleTask,
     [switch]$SkipLegacyTaskMigration,
     [switch]$ReconfigureTask,
@@ -201,7 +215,7 @@ function Initialize-UpdaterConfiguration {
             if ($schedule.DayOfWeek -isnot [string] -or $schedule.DayOfWeek -cnotmatch '^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$') { throw 'Schedule.DayOfWeek debe ser Monday a Sunday.' }
             if ($schedule.Time -isnot [string] -or $schedule.Time -notmatch '^([01][0-9]|2[0-3]):[0-5][0-9]$') { throw 'Schedule.Time debe usar HH:mm.' }
         } catch { throw "Configuracion invalida en $($script:UpdaterConfigPath): $($_.Exception.Message)" }
-    } elseif (-not $DryRun) {
+    } elseif (-not $DryRun -and -not $UserRun) {
         Save-UpdaterConfiguration
     }
     Write-Info "Configuracion: $($script:UpdaterConfigPath)"
@@ -212,6 +226,8 @@ Initialize-UpdaterConfiguration
 if ($script:UpdaterConfig.SkipStore) { $SkipStore = $true }
 if ($script:UpdaterConfig.Verbose) { $script:DiagMode = $true }
 
+# La tarea de usuario no puede escribir junto al script (p. ej. ProgramData): trabaja en el perfil del usuario.
+if ($UserRun -and -not $PSBoundParameters.ContainsKey('OutputFolder')) { $OutputFolder = Join-Path $env:LOCALAPPDATA 'UpdateAppsDrivers8.2' }
 # Asegurar carpeta de trabajo
 if (-not (Test-Path $OutputFolder)) {
     New-Item -Path $OutputFolder -ItemType Directory -Force | Out-Null
@@ -365,7 +381,8 @@ function Ensure-PowerShell7 {
 
 # Mutex global del actualizador; devuelve $null si otra ejecucion lo tiene. Uno abandonado (proceso terminado) cuenta como tomado.
 function Enter-UpdaterSingleInstance {
-    param([string]$Name = 'Global\GenIT-UpdateAppsDrivers8.2')
+    # La ejecucion de usuario tiene su propio mutex por usuario: no bloquea a la de SYSTEM ni a otros usuarios.
+    param([string]$Name = $(if ($UserRun) { 'Global\GenIT-UpdateAppsDrivers8.2-User-' + [Security.Principal.WindowsIdentity]::GetCurrent().User.Value } else { 'Global\GenIT-UpdateAppsDrivers8.2' }))
     $mutex = $null
     try {
         $mutex = [Threading.Mutex]::new($false, $Name)
@@ -379,6 +396,16 @@ function Enter-UpdaterSingleInstance {
     }
     $mutex.Dispose()
     return $null
+}
+
+# Libera el mutex al terminar. Sin esto, ejecutar el script desde una consola ya abierta dejaba el bloqueo
+# tomado hasta cerrar esa consola y las ejecuciones siguientes se omitian como "otra ejecucion en curso".
+function Exit-UpdaterSingleInstance {
+    if ($script:UpdaterMutex -is [Threading.Mutex]) {
+        try { $script:UpdaterMutex.ReleaseMutex() } catch {}
+        try { $script:UpdaterMutex.Dispose() } catch {}
+    }
+    $script:UpdaterMutex = $null
 }
 
 # Ubica pwsh.exe aunque el PATH del proceso sea anterior a la instalacion de PowerShell 7.
@@ -404,6 +431,9 @@ function Get-PwshRelaunchArguments {
     if ($SkipStore) { $list += '-SkipStore' }
     if ($ForceWinGetReinstall) { $list += '-ForceWinGetReinstall' }
     if ($ScheduledRun) { $list += '-ScheduledRun' }
+    if ($UserRun) { $list += '-UserRun' }
+    if ($Now) { $list += '-Now' }
+    if ($SkipUserPass) { $list += '-SkipUserPass' }
     if ($SkipScheduleTask) { $list += '-SkipScheduleTask' }
     if ($SkipLegacyTaskMigration) { $list += '-SkipLegacyTaskMigration' }
     if ($ReconfigureTask) { $list += '-ReconfigureTask' }
@@ -652,7 +682,9 @@ function Update-RuckZuckApps {
     }
     # RZGet separa las apps por ámbito: instaladas para la máquina y para el usuario (--user).
     # Bajo SYSTEM (tarea programada) '--user' apuntaria al perfil de SYSTEM, sin apps: solo se revisa la máquina.
-    $scopes = @(@{ Name = 'máquina'; Args = @() })
+    # La tarea de usuario (-UserRun) solo revisa el ambito usuario: el de maquina ya lo cubre la tarea SYSTEM.
+    $scopes = @()
+    if (-not $UserRun) { $scopes += @{ Name = 'máquina'; Args = @() } }
     if (-not $ScheduledRun) { $scopes += @{ Name = 'usuario'; Args = @('--user') } }
 
     $haltRuckZuck = $false
@@ -1320,6 +1352,12 @@ function Update-WinGetApps {
                 if ($code -eq 0) {
                     Write-Ok 'OK'
                     $script:Successes.Add("WinGet $id")
+                } elseif ($code -eq -1978335107) {
+                    # 0x8A15007D: paquete de ambito usuario y este proceso esta elevado/SYSTEM. No es un fallo:
+                    # lo actualiza la tarea de usuario (-UserRun) o una consola sin elevar.
+                    Write-Host 'OMITIDO' -ForegroundColor Cyan
+                    Write-Detail 'Paquete de ambito usuario: WinGet no lo permite desde un contexto de administrador/SYSTEM. Se actualiza sin elevar.'
+                    $script:Skipped.Add("WinGet ${id}: ambito usuario, requiere sesion sin elevar")
                 } elseif ($code -eq -1978334956) {
                     # WinGet no puede actualizar este paquete (lo gestiona el editor): no es un fallo ni se reintenta.
                     Write-Host 'OMITIDO' -ForegroundColor Cyan
@@ -1349,6 +1387,11 @@ function Update-WinGetApps {
                             Resolve-WinGetFailure -Id $id -Details "No se pudo desinstalar: codigo $LASTEXITCODE"
                         }
                     }
+                } elseif ($code -eq -1978335150 -and (($packageOutput -join "`n") -match 'Access is denied')) {
+                    # 0x8A150003 + "Access is denied": el ejecutable esta en uso (p. ej. Claude Code abierto). Se reintenta en la proxima pasada.
+                    Write-Host 'EN USO' -ForegroundColor Yellow
+                    Write-Detail 'El programa esta en ejecucion y no se puede reemplazar. Cierrelo y vuelva a ejecutar.'
+                    $script:Skipped.Add("WinGet ${id}: en uso, cerrar y reintentar")
                 } else {
                     Write-Host "FALLO (código $code)" -ForegroundColor Red
                     $packageOutput | Where-Object { $_ -match '\S' } | Select-Object -Last 4 | ForEach-Object { Write-Detail $_.Trim() }
@@ -1383,7 +1426,9 @@ function Update-MicrosoftStore {
 
     try {
         $wsresetPath = "C:\Windows\System32\wsreset.exe"
-        if (Test-Path $wsresetPath) {
+        if ($UserRun) {
+            Write-Detail "Sin elevar: se omite wsreset (requiere administrador; lo hace la ejecucion elevada)."
+        } elseif (Test-Path $wsresetPath) {
             Write-Detail "Limpiando caché de Microsoft Store (wsreset)..."
             Start-Process -FilePath $wsresetPath -NoNewWindow -Wait
         } else {
@@ -1989,6 +2034,103 @@ function Register-UpdaterScheduledTask {
     return $taskName
 }
 
+function Ensure-UpdaterUserTask {
+    # Tarea complementaria sin elevar para el grupo Usuarios: al iniciar sesion actualiza lo que SYSTEM no puede
+    # (WinGet de ambito usuario/MSIX, RuckZuck --user, Store). Idempotente; se invoca desde la ejecucion SYSTEM.
+    if (-not (Test-IsAdmin)) { return }
+    try {
+        $scriptPath = $script:UpdaterScriptPath
+        $taskName = (Get-UpdaterTaskName) + '-User'
+        $pwshPath = Find-PwshPath
+        if (-not $pwshPath) { Write-WarnMsg 'Tarea de usuario no creada: PowerShell 7 no esta instalado.'; return }
+        $arguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -UserRun -SkipScheduleTask -SkipLegacyTaskMigration -LogRetentionDays {1}' -f $scriptPath, $LogRetentionDays
+        if ($IncludePinned) { $arguments += ' -IncludePinned' }
+        if ($IncludeUnknown) { $arguments += ' -IncludeUnknown' }
+        if ($AllowReinstall) { $arguments += ' -AllowReinstall' }
+        if ($ExcludeIds.Count -gt 0) { $arguments += (' -ExcludeIds "{0}"' -f ($ExcludeIds -join ',')) }
+        $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($existing -and $existing.Actions[0].Execute -eq $pwshPath -and $existing.Actions[0].Arguments -eq $arguments) {
+            Write-Diag "Tarea de usuario $taskName ya esta al dia."
+            return
+        }
+        $action = New-ScheduledTaskAction -Execute $pwshPath -Argument $arguments -WorkingDirectory (Split-Path -Parent $scriptPath) -ErrorAction Stop
+        # Al iniciar sesion cualquier usuario (con retraso para no competir con el arranque) + respaldo semanal si la sesion sigue abierta.
+        $logon = New-ScheduledTaskTrigger -AtLogOn -ErrorAction Stop
+        $logon.Delay = 'PT10M'
+        $weekly = New-ScheduledTaskTrigger -Weekly -WeeksInterval 1 -DaysOfWeek ([DayOfWeek]$script:UpdaterConfig.Schedule.DayOfWeek) -At ([datetime]::Today.Add([TimeSpan]::ParseExact($script:UpdaterConfig.Schedule.Time, 'hh\:mm', [Globalization.CultureInfo]::InvariantCulture)).AddHours(-1)) -ErrorAction Stop
+        $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited -ErrorAction Stop
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RunOnlyIfNetworkAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -ErrorAction Stop
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger @($logon, $weekly) -Principal $principal -Settings $settings -Force -Description "Actualizacion de apps de ambito usuario (sin elevar): $scriptPath" -ErrorAction Stop | Out-Null
+        Write-Ok "✅ Tarea de usuario $taskName registrada (inicio de sesion + semanal, sin elevar)."
+        $script:Successes.Add("Tarea de usuario $taskName")
+    } catch {
+        $script:Failures.Add("Tarea de usuario: $($_.Exception.Message)")
+        Write-WarnMsg "No se pudo registrar la tarea de usuario: $($_.Exception.Message)"
+    }
+}
+
+function Invoke-DeElevatedUserPass {
+    # Ejecucion manual como administrador: WinGet no actualiza paquetes de ambito usuario desde un proceso elevado.
+    # Se lanza una pasada -UserRun sin elevar (token limitado del mismo usuario) mediante una tarea temporal interactiva.
+    $taskName = 'UpdateAppsDrivers8.2-UserNow-' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+    try {
+        $pwshPath = Find-PwshPath
+        if (-not $pwshPath) { Write-WarnMsg 'Pasada sin elevar omitida: PowerShell 7 no esta instalado.'; return }
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        $arguments = '-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -UserRun -Now -SkipScheduleTask -SkipLegacyTaskMigration -LogRetentionDays {1}' -f $script:UpdaterScriptPath, $LogRetentionDays
+        if ($SkipStore) { $arguments += ' -SkipStore' }
+        if ($IncludePinned) { $arguments += ' -IncludePinned' }
+        if ($IncludeUnknown) { $arguments += ' -IncludeUnknown' }
+        if ($AllowReinstall) { $arguments += ' -AllowReinstall' }
+        if ($ExcludeIds.Count -gt 0) { $arguments += (' -ExcludeIds "{0}"' -f ($ExcludeIds -join ',')) }
+        $action = New-ScheduledTaskAction -Execute $pwshPath -Argument $arguments -WorkingDirectory (Split-Path -Parent $script:UpdaterScriptPath) -ErrorAction Stop
+        $principal = New-ScheduledTaskPrincipal -UserId $identity -LogonType Interactive -RunLevel Limited -ErrorAction Stop
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2) -ErrorAction Stop
+        Register-ScheduledTask -TaskName $taskName -Action $action -Principal $principal -Settings $settings -ErrorAction Stop | Out-Null
+        Write-Info "Pasada sin elevar para paquetes de ambito usuario ($identity)..."
+        Start-ScheduledTask -TaskName $taskName -ErrorAction Stop
+        $deadline = (Get-Date).AddHours(2)
+        $startedAt = (Get-Date).AddSeconds(-2)
+        $userLogs = Join-Path $env:LOCALAPPDATA 'UpdateAppsDrivers8.2\Logs'
+        Write-Host '  ┌─ Salida de la pasada de usuario (sin elevar) ─────────────' -ForegroundColor DarkCyan
+        $shown = 0; $childLog = $null
+        do {
+            Start-Sleep -Seconds 2
+            # El transcript del proceso hijo se lee en vivo y se refleja aqui.
+            if (-not $childLog) { $childLog = Get-ChildItem -LiteralPath $userLogs -Filter 'Actualizar-*.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $startedAt } | Sort-Object CreationTime | Select-Object -First 1 }
+            if ($childLog) {
+                try {
+                    $stream = [IO.File]::Open($childLog.FullName, 'Open', 'Read', 'ReadWrite')
+                    $reader = [IO.StreamReader]::new($stream)
+                    $all = @($reader.ReadToEnd() -split "\r?\n"); $reader.Dispose(); $stream.Dispose()
+                    $body = @($all | Where-Object { $_ -notmatch '^(\*{10,}|Windows PowerShell transcript|Transcript started|Start time|Username|RunAs User|Configuration Name|Machine|Host Application|Process ID|PSVersion|PSEdition|GitCommitId|OS|Platform|PSCompatibleVersions|PSRemotingProtocolVersion|SerializationVersion|WSManStackVersion)' })
+                    for ($i = $shown; $i -lt $body.Count; $i++) { if ($body[$i].Trim()) { Write-Host "  │ $($body[$i].TrimEnd())" -ForegroundColor Gray } }
+                    $shown = $body.Count
+                } catch { }
+            }
+        } while ((Get-ScheduledTask -TaskName $taskName -ErrorAction Stop).State -in @('Running', 'Queued') -and (Get-Date) -lt $deadline)
+        Write-Host '  └────────────────────────────────────────────────────────────' -ForegroundColor DarkCyan
+        $result = (Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop).LastTaskResult
+        if ($result -eq 0) { Write-Ok "✅ Pasada sin elevar terminada. Log: $userLogs"; $script:Successes.Add('Pasada sin elevar (ambito usuario)') }
+        else { Write-WarnMsg "Pasada sin elevar termino con codigo $result. Log: $userLogs"; $script:Failures.Add("Pasada sin elevar: codigo $result; log $userLogs") }
+    } catch {
+        $script:Failures.Add("Pasada sin elevar: $($_.Exception.Message)")
+        Write-WarnMsg "No se pudo ejecutar la pasada sin elevar: $($_.Exception.Message)"
+    } finally {
+        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-UserRunThrottle {
+    # Una ejecucion de usuario por semana como maximo (el disparador de inicio de sesion se activa en cada logon).
+    $stamp = Join-Path $OutputFolder 'ultima-ejecucion-usuario.txt'
+    if (Test-Path -LiteralPath $stamp) {
+        $last = [datetime]::MinValue
+        if ([datetime]::TryParse((Get-Content -LiteralPath $stamp -Raw -ErrorAction SilentlyContinue), [ref]$last) -and $last -gt (Get-Date).AddDays(-7)) { return $false }
+    }
+    return $true
+}
+
 function Get-LegacyUpdaterTasks {
     # Tareas de versiones anteriores: DailyUpdateAppsDrivers (CreateTask.ps1) o acciones hacia UpdateAppsDrivers*.ps1 que no son la 8.2.
     @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
@@ -2089,7 +2231,7 @@ Write-Host ('█' * 70) -ForegroundColor Cyan
 Write-Host ("  Equipo:     {0}" -f $env:COMPUTERNAME)
 Write-Host ("  PowerShell: {0}" -f $PSVersionTable.PSVersion)
 Write-Host ("  Admin:      {0}" -f $(if (Test-IsAdmin) { 'Sí' } else { 'No' }))
-Write-Host ("  Modo:       {0}" -f $(if ($DryRun) { 'DryRun (solo listar)' } elseif ($ScheduledRun) { 'Programado' } else { 'Manual' }))
+Write-Host ("  Modo:       {0}" -f $(if ($DryRun) { 'DryRun (solo listar)' } elseif ($UserRun) { "Usuario (sin elevar) - $([Security.Principal.WindowsIdentity]::GetCurrent().Name) - solo ambito usuario" } elseif ($ScheduledRun) { 'Programado' } else { 'Manual' }))
 Write-Host ("  Carpeta log: {0}" -f $LogFolder)
 if ($script:DiagMode) { Write-Host '  Detalle:    activado (-Verbose o "Verbose": true en el JSON)' }
 Write-DiagnosticContext
@@ -2113,7 +2255,7 @@ if ($needPwsh) {
 }
 
 # Aviso de privilegios
-if (-not (Test-IsAdmin)) {
+if (-not $UserRun -and -not (Test-IsAdmin)) {
     Write-WarnMsg "ℹ️ Sugerencia: ejecuta como Administrador para mejores resultados (servicios, WU, instalación de PS7...)."
 }
 
@@ -2129,15 +2271,32 @@ if (-not $script:UpdaterMutex) {
     exit 2
 }
 
+# Ejecucion de usuario: maximo una por semana (salvo -DryRun).
+if ($UserRun -and -not $DryRun -and -not $Now -and -not (Test-UserRunThrottle)) {
+    Write-Info 'Ya se actualizo en los ultimos 7 dias para este usuario; se omite.'
+    try { Stop-Transcript | Out-Null } catch {}
+    Exit-UpdaterSingleInstance
+    exit 0
+}
+
 # Flujo de actualización
-Configure-UpdaterScheduledTask
-if (-not $SkipLegacyTaskMigration) { Invoke-LegacyTaskMigration }
+if (-not $UserRun) {
+    Configure-UpdaterScheduledTask
+    if (-not $SkipLegacyTaskMigration) { Invoke-LegacyTaskMigration }
+    # Despliegue a nivel cliente: la ejecucion SYSTEM deja tambien la tarea de usuario (sin elevar).
+    if (-not $DryRun -and ($ScheduledRun -or $script:UpdaterConfig.Schedule.Enabled)) { Ensure-UpdaterUserTask }
+}
 Update-RuckZuckApps
 Update-NpmPackages
 Update-WinGetApps
 Update-MicrosoftStore
-Update-VendorDrivers
-Update-WindowsDriversAndUpdates
+if (-not $UserRun) {
+    Update-VendorDrivers
+    Update-WindowsDriversAndUpdates
+    # Manual como administrador: los paquetes de ambito usuario se actualizan en una pasada sin elevar.
+    if (-not $ScheduledRun -and -not $DryRun -and -not $SkipUserPass -and (Test-IsAdmin) -and -not (Test-IsSystemAccount) -and [Environment]::UserInteractive) { Invoke-DeElevatedUserPass }
+}
+if ($UserRun -and -not $DryRun) { try { (Get-Date).ToString('o') | Set-Content -LiteralPath (Join-Path $OutputFolder 'ultima-ejecucion-usuario.txt') -Encoding ASCII } catch {} }
 
 # Resumen final
 Write-Host ''
@@ -2158,5 +2317,6 @@ Write-Host ''
 if ($script:Failures.Count -gt 0) { Write-WarnMsg "⚠️ Proceso finalizado con incidencias." } else { Write-Ok "✅ Proceso finalizado sin incidencias." }
 try { Stop-Transcript | Out-Null } catch {}
 
+Exit-UpdaterSingleInstance
 if ($script:RebootScheduled) { & shutdown.exe /r /t 60 /c "Reinicio por actualizaciones pendientes" }
 exit $(if ($script:Failures.Count -gt 0) { 1 } else { 0 })

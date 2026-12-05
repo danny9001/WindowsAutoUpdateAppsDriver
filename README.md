@@ -51,6 +51,9 @@ At the end it prints a summary (successful / skipped / with problems / reboot pe
 | `-SkipScheduleTask` | Never ask about the scheduled task. |
 | `-ReconfigureTask` | Change day/time of an existing task (by default it is not asked again). |
 | `-ScheduledRun` | Used by the scheduled task: no questions, installs WinGet if missing. |
+| `-UserRun` | Used by the user task: runs **without elevation** and only updates user-scope items (WinGet user/MSIX packages, RuckZuck `--user`, Store, npm); no drivers or Windows Update. At most once per user every 7 days. |
+| `-Now` | With `-UserRun`: ignore the 7-day limit. |
+| `-SkipUserPass` | In a manual run as administrator, do not launch the final non-elevated pass. |
 | `-SkipStore` | Skip Microsoft Store steps. |
 | `-IncludePinned` | Also upgrade pinned WinGet packages (respected by default). |
 | `-IncludeUnknown` | Include WinGet packages with unknown version (skipped by default). |
@@ -66,6 +69,15 @@ At the end it prints a summary (successful / skipped / with problems / reboot pe
 ## Scheduled task
 
 On the first interactive run the script offers to create a weekly task (`UpdateAppsDrivers8.2-<hash>`) that runs as SYSTEM at the day and time you choose. It runs on battery, only if the network is available, and has a 4-hour limit. Once it exists the script does not ask again; use `-ReconfigureTask` to change it. Keep the script in the same path the task points to. Tasks left by earlier versions (`DailyUpdateAppsDrivers` or actions running `UpdateAppsDrivers3/7.x/8/Silence.ps1`) are replaced: the 8.2 task is created with the same day and time, verified, and then the old tasks are deleted.
+
+### User-scope packages (non-elevated)
+
+WinGet refuses to update user-scope packages (e.g. `Anthropic.ClaudeCode`) from an administrator or SYSTEM context (error `0x8a15007d`). The script handles this in two ways:
+
+- **Manual run as administrator**: after the elevated steps it launches a non-elevated pass (`-UserRun -Now`) through a temporary interactive task for the same user, mirrors its output live in the console and deletes the task. `-SkipUserPass` skips it. If the program is running (`Access is denied`) it is reported as *in use*; close it and run again.
+- **Client level (automatic)**: the SYSTEM run (`-ScheduledRun`) also registers `UpdateAppsDrivers8.2-<hash>-User`, which runs non-elevated for the Users group at logon (10 min delay) and weekly, at most once per 7 days per user. Keep the script in a path readable by users (e.g. `C:\ProgramData`). Logs: `%LOCALAPPDATA%\UpdateAppsDrivers8.2\Logs`.
+
+The single-instance lock is now released when the script ends, so running it again from the same console no longer reports *another run in progress*.
 
 ## Logs and safety
 
@@ -140,6 +152,9 @@ Al final imprime un resumen (correctos / omitidos / con problemas / reinicio pen
 | `-SkipScheduleTask` | Nunca pregunta por la tarea programada. |
 | `-ReconfigureTask` | Cambia día/hora de una tarea existente (por defecto no se vuelve a preguntar). |
 | `-ScheduledRun` | Uso de la tarea programada: sin preguntas, instala WinGet si falta. |
+| `-UserRun` | Uso de la tarea de usuario: corre **sin elevar** y solo actualiza lo de ámbito usuario (WinGet usuario/MSIX, RuckZuck `--user`, Store, npm); sin drivers ni Windows Update. Máximo una vez cada 7 días por usuario. |
+| `-Now` | Con `-UserRun`: ignora el límite de 7 días. |
+| `-SkipUserPass` | En una ejecución manual como administrador, no lanza al final la pasada sin elevar. |
 | `-SkipStore` | Omite los pasos de Microsoft Store. |
 | `-IncludePinned` | Actualiza también paquetes WinGet anclados (por defecto se respetan). |
 | `-IncludeUnknown` | Incluye paquetes WinGet de versión desconocida (por defecto se omiten). |
@@ -155,6 +170,15 @@ Al final imprime un resumen (correctos / omitidos / con problemas / reinicio pen
 ## Tarea programada
 
 En la primera ejecución interactiva el script ofrece crear una tarea semanal (`UpdateAppsDrivers8.2-<hash>`) que corre como SYSTEM el día y la hora que elija. Funciona con batería, solo si hay red y tiene un límite de 4 horas. Una vez creada no vuelve a preguntar; use `-ReconfigureTask` para modificarla. Conserve el script en la misma ruta a la que apunta la tarea. Las tareas que dejaron versiones anteriores (`DailyUpdateAppsDrivers` o acciones que ejecutan `UpdateAppsDrivers3/7.x/8/Silence.ps1`) se reemplazan: se crea la tarea de la 8.2 con el mismo día y hora, se verifica y luego se eliminan las anteriores.
+
+### Paquetes de ámbito usuario (sin elevar)
+
+WinGet no actualiza paquetes de ámbito usuario (p. ej. `Anthropic.ClaudeCode`) desde un contexto de administrador o SYSTEM (error `0x8a15007d`). El script lo resuelve de dos formas:
+
+- **Ejecución manual como administrador**: tras los pasos elevados lanza una pasada sin elevar (`-UserRun -Now`) mediante una tarea interactiva temporal del mismo usuario, muestra su salida en vivo en la consola y borra la tarea. `-SkipUserPass` la omite. Si el programa está abierto (`Access is denied`) se informa como *en uso*; ciérrelo y vuelva a ejecutar.
+- **A nivel cliente (automático)**: la ejecución SYSTEM (`-ScheduledRun`) registra además `UpdateAppsDrivers8.2-<hash>-User`, que corre sin elevar para el grupo Usuarios al iniciar sesión (10 min de retraso) y cada semana, como máximo una vez cada 7 días por usuario. Conserve el script en una ruta legible por los usuarios (p. ej. `C:\ProgramData`). Logs: `%LOCALAPPDATA%\UpdateAppsDrivers8.2\Logs`.
+
+El bloqueo de instancia única ahora se libera al terminar, por lo que volver a ejecutar desde la misma consola ya no informa *otra ejecución en curso*.
 
 ## Logs y seguridad
 
