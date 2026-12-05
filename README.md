@@ -79,6 +79,8 @@ WinGet refuses to update user-scope packages (e.g. `Anthropic.ClaudeCode`) from 
 
 The single-instance lock is now released when the script ends, so running it again from the same console no longer reports *another run in progress*.
 
+At the end of the WinGet step a table **[3.1] Result per package** lists each package with the context it ran in (`SYSTEM`, `Administrador`, `Usuario (sin elevar)`), the result (`OK`, `OMITIDO`, `EN USO`, `FALLO`, `ERROR`) and a short note.
+
 ## Logs and safety
 
 - Transcripts and the manual recovery log are written to `Logs\` next to the script and rotated by age.
@@ -179,6 +181,8 @@ WinGet no actualiza paquetes de ámbito usuario (p. ej. `Anthropic.ClaudeCode`) 
 - **A nivel cliente (automático)**: la ejecución SYSTEM (`-ScheduledRun`) registra además `UpdateAppsDrivers8.2-<hash>-User`, que corre sin elevar para el grupo Usuarios al iniciar sesión (10 min de retraso) y cada semana, como máximo una vez cada 7 días por usuario. Conserve el script en una ruta legible por los usuarios (p. ej. `C:\ProgramData`). Logs: `%LOCALAPPDATA%\UpdateAppsDrivers8.2\Logs`.
 
 El bloqueo de instancia única ahora se libera al terminar, por lo que volver a ejecutar desde la misma consola ya no informa *otra ejecución en curso*.
+
+Al final del paso WinGet se muestra la tabla **[3.1] Resultado por paquete**: cada paquete con el contexto en que corrió (`SYSTEM`, `Administrador`, `Usuario (sin elevar)`), el resultado (`OK`, `OMITIDO`, `EN USO`, `FALLO`, `ERROR`) y una nota breve.
 
 ## Logs y seguridad
 
