@@ -1269,7 +1269,29 @@ function Test-WinGetMsixPackage {
     }
 }
 
+# Contexto real del proceso; se muestra en la tabla 3.1 de WinGet.
+function Get-RunContextLabel {
+    if (Test-IsSystemAccount) { return 'SYSTEM' }
+    if (Test-IsAdmin) { return 'Administrador' }
+    return 'Usuario (sin elevar)'
+}
+
+function Add-WinGetResult {
+    param([string]$Id, [string]$Result, [string]$Note = '')
+    $script:WinGetResults.Add([pscustomobject]@{ Id=$Id; Contexto=(Get-RunContextLabel); Resultado=$Result; Nota=$Note })
+}
+
+function Write-WinGetResultTable {
+    if ($script:WinGetResults.Count -eq 0) { return }
+    Write-Host ''
+    Write-Host '  [3.1] Resultado por paquete (WinGet)' -ForegroundColor Cyan
+    ($script:WinGetResults | Format-Table @{n='Id';e={$_.Id}}, @{n='Contexto';e={$_.Contexto}}, @{n='Resultado';e={$_.Resultado}}, @{n='Nota';e={$_.Nota}} -AutoSize |
+        Out-String -Width 220).TrimEnd().Split("
+") | Where-Object { $_.Trim() } | ForEach-Object { Write-Host "  $($_.TrimEnd())" -ForegroundColor White }
+}
+
 function Update-WinGetApps {
+    $script:WinGetResults = [Collections.Generic.List[object]]::new()
     Write-Section 3 6 'Aplicaciones (WinGet)'
     if (-not (Test-WinGetInstalled) -or $ForceWinGetReinstall) {
         Write-WarnMsg "WinGet no esta disponible o se solicito reinstalacion."
@@ -1342,6 +1364,7 @@ function Update-WinGetApps {
                 Write-Host 'OMITIDO' -ForegroundColor Cyan
                 Write-Detail 'Paquete MSIX: se actualiza en la sesion de cada usuario (Microsoft Store o WinGet), no como SYSTEM.'
                 $script:Skipped.Add("WinGet ${id}: MSIX, requiere sesion de usuario")
+                Add-WinGetResult $id 'OMITIDO' 'MSIX: requiere sesion de usuario'
                 continue
             }
             try {
@@ -1352,21 +1375,25 @@ function Update-WinGetApps {
                 if ($code -eq 0) {
                     Write-Ok 'OK'
                     $script:Successes.Add("WinGet $id")
+                    Add-WinGetResult $id 'OK' "$($item.Version) -> $($item.Available)"
                 } elseif ($code -eq -1978335107) {
                     # 0x8A15007D: paquete de ambito usuario y este proceso esta elevado/SYSTEM. No es un fallo:
                     # lo actualiza la tarea de usuario (-UserRun) o una consola sin elevar.
                     Write-Host 'OMITIDO' -ForegroundColor Cyan
                     Write-Detail 'Paquete de ambito usuario: WinGet no lo permite desde un contexto de administrador/SYSTEM. Se actualiza sin elevar.'
                     $script:Skipped.Add("WinGet ${id}: ambito usuario, requiere sesion sin elevar")
+                    Add-WinGetResult $id 'OMITIDO' 'Ambito usuario: se actualiza en la pasada sin elevar'
                 } elseif ($code -eq -1978334956) {
                     # WinGet no puede actualizar este paquete (lo gestiona el editor): no es un fallo ni se reintenta.
                     Write-Host 'OMITIDO' -ForegroundColor Cyan
                     Write-Detail "El editor no permite actualizarlo con WinGet; use su propio método."
                     $script:Skipped.Add("WinGet ${id}: actualizar con el método del editor")
+                    Add-WinGetResult $id 'OMITIDO' 'Lo gestiona el editor'
                 } elseif ($code -eq -1978335090 -and -not $AllowReinstall -and $id -ne 'Microsoft.Edge') {
                     Write-Host 'REQUIERE REINSTALAR' -ForegroundColor Yellow
                     Write-Detail "Tecnología de instalación distinta. Use -AllowReinstall para permitir desinstalar + reinstalar."
                     $script:Failures.Add("WinGet ${id}: requiere reinstalacion manual (-AllowReinstall)")
+                    Add-WinGetResult $id 'FALLO' 'Requiere -AllowReinstall'
                 } elseif ($code -eq -1978335090) {
                     Write-Host 'REINSTALANDO' -ForegroundColor Yellow
                     if ($id -eq 'Microsoft.Edge') {
@@ -1392,17 +1419,21 @@ function Update-WinGetApps {
                     Write-Host 'EN USO' -ForegroundColor Yellow
                     Write-Detail 'El programa esta en ejecucion y no se puede reemplazar. Cierrelo y vuelva a ejecutar.'
                     $script:Skipped.Add("WinGet ${id}: en uso, cerrar y reintentar")
+                    Add-WinGetResult $id 'EN USO' 'Cerrar el programa y repetir'
                 } else {
                     Write-Host "FALLO (código $code)" -ForegroundColor Red
                     $packageOutput | Where-Object { $_ -match '\S' } | Select-Object -Last 4 | ForEach-Object { Write-Detail $_.Trim() }
+                    Add-WinGetResult $id 'FALLO' "Codigo $code"
                     Resolve-WinGetFailure -Id $id -Details ("Codigo: $code`n" + ($packageOutput -join [Environment]::NewLine))
                 }
             } catch {
                 Write-Host 'ERROR' -ForegroundColor Red
                 Write-Detail $_.Exception.Message
+                Add-WinGetResult $id 'ERROR' $_.Exception.Message
                 Resolve-WinGetFailure -Id $id -Details $_.Exception.Message
             }
         }
+        Write-WinGetResultTable
     } catch {
         $script:Failures.Add("WinGet: $($_.Exception.Message)")
         Write-ErrMsg "❌ Error en WinGet: $($_.Exception.Message)"
